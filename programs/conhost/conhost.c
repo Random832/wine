@@ -96,6 +96,7 @@ static struct screen_buffer *create_screen_buffer( struct console *console, int 
         screen_buffer->attr       = console->active->attr;
         screen_buffer->popup_attr = console->active->attr;
         screen_buffer->font       = console->active->font;
+        screen_buffer->ext_attr   = console->active->ext_attr;
         memcpy( screen_buffer->color_map, console->active->color_map, sizeof(console->active->color_map) );
 
         if (screen_buffer->font.face_len)
@@ -121,6 +122,7 @@ static struct screen_buffer *create_screen_buffer( struct console *console, int 
         screen_buffer->popup_attr  = 0xf5;
         screen_buffer->font.weight = FW_NORMAL;
         screen_buffer->font.pitch_family = FIXED_PITCH | FF_DONTCARE;
+        screen_buffer->ext_attr    = (struct ext_attr) { COLOR_DEFAULT_FG, COLOR_DEFAULT_BG, 0 };
     }
 
     if (wine_rb_put( &screen_buffer_map, LongToPtr(id), &screen_buffer->entry ))
@@ -265,35 +267,85 @@ static void set_tty_cursor_relative( struct console *console, unsigned int x, un
     set_tty_cursor( console, x, y );
 }
 
-static void set_tty_attr( struct console *console, unsigned int attr )
+unsigned int color_to_rgb(unsigned int color, unsigned int color_map[restrict 16], unsigned int fallback)
 {
-    char buf[8];
+	if(color == (color & 0xFFFFFF)) return color;
+	if(color & COLOR_INDEXED) {
+		int i = color & 0xfff;
+		if(color == COLOR_DEFAULT_FG) return 0xcccccc; /* TODO */
+		if(color == COLOR_DEFAULT_BG) return 0x333333;
+		if(i < 16) {
+			int bgr = color_map[color & 15];
+			return ((bgr & 0xFF0000) >> 16) | (bgr & 0x00FF00) | ((bgr & 0x0000FF) << 16);
+		} else if(i < 232) {
+			/* color cube */
+			int r = (i - 16) / 36 * 51;
+			int g = ((i - 16) / 6) % 6 * 51;
+			int b = (i - 16) % 6 * 51;
+			return (r << 16 | g << 8 | b);
+		} else {
+			/* grayscale */
+			int g = 8 + 10 * (i - 232);
+			return (g * 0x010101) & 0xFFFFFF;
+		}
+	}
+	return fallback;
+}
 
-    if ((attr & 0x0f) != (console->tty_attr & 0x0f))
-    {
-        if ((attr & 0x0f) != 7)
-        {
-            unsigned int n = 30;
-            if (attr & FOREGROUND_BLUE)  n += 4;
-            if (attr & FOREGROUND_GREEN) n += 2;
-            if (attr & FOREGROUND_RED)   n += 1;
-            if (attr & FOREGROUND_INTENSITY) n += 60;
-            sprintf(buf, "\x1b[%um", n);
-            tty_write( console, buf, strlen(buf) );
-        }
-        else tty_write( console, "\x1b[m", 3 );
-    }
-
-    if ((attr & 0xf0) != (console->tty_attr & 0xf0) && attr != 7)
-    {
-        unsigned int n = 40;
-        if (attr & BACKGROUND_BLUE)  n += 4;
-        if (attr & BACKGROUND_GREEN) n += 2;
-        if (attr & BACKGROUND_RED)   n += 1;
-        if (attr & BACKGROUND_INTENSITY) n += 60;
-        sprintf(buf, "\x1b[%um", n);
-        tty_write( console, buf, strlen(buf) );
-    }
+static void set_tty_attr( struct console *console, struct ext_attr attr)
+{
+	/* Trying to do all attributes plus 256 colors gets too long */
+	bool need_colors = false;
+	if(attr.flags != console->tty_attr.flags) {
+    	char buf[32] = "\033["; /* E[;1;2;3;4;5;7m */
+		char *p = buf+2;
+		if(attr.flags & VT_BOLD)
+			p += sprintf(p, ";1");
+		if(attr.flags & VT_DIM)
+			p += sprintf(p, ";2");
+		if(attr.flags & VT_ITALIC)
+			p += sprintf(p, ";3");
+		if(attr.flags & VT_UNDERLINE)
+			p += sprintf(p, ";4");
+		if(attr.flags & VT_BLINK)
+			p += sprintf(p, ";5");
+		if(attr.flags & VT_REVERSE)
+			p += sprintf(p, ";7");
+		*p++ = 'm';
+		tty_write( console, buf, p-buf );
+		/* sent string included SGR0, so re-send the colors even if unchanged */
+		need_colors = true;
+	}
+	if(need_colors || attr.fg != console->tty_attr.fg) {
+		char buf[32];
+		int len;
+		if(attr.fg == COLOR_DEFAULT_FG) {
+			len = sprintf(buf, "\033[39m");
+		} else if(attr.fg >= COLOR_INDEXED && attr.fg <= COLOR_INDEXED+7) {
+			len = sprintf(buf, "\033[%dm", 30+attr.fg%8);
+		} else if(attr.fg >= COLOR_INDEXED+8 && attr.fg <= COLOR_INDEXED+16) {
+			len = sprintf(buf, "\033[%dm", 90+attr.fg%8);
+		} else {
+			int rgb = color_to_rgb(attr.fg, console->active->color_map, 0xaaaaaa);
+			len = sprintf(buf, "\033[38:2:%d:%d:%dm", rgb >> 16, (rgb >> 8) & 255, rgb & 255);
+		}
+		tty_write( console, buf, len );
+	}
+	if(need_colors || attr.bg != console->tty_attr.bg) {
+		char buf[32];
+		int len;
+		if(attr.bg == COLOR_DEFAULT_BG) {
+			len = sprintf(buf, "\033[49m");
+		} else if(attr.bg >= COLOR_INDEXED && attr.bg <= COLOR_INDEXED+7) {
+			len = sprintf(buf, "\033[%dm", 40+attr.bg%8);
+		} else if(attr.bg >= COLOR_INDEXED+8 && attr.bg <= COLOR_INDEXED+16) {
+			len = sprintf(buf, "\033[%dm", 100+attr.bg%8);
+		} else {
+			int rgb = color_to_rgb(attr.bg, console->active->color_map, 0);
+			len = sprintf(buf, "\033[48:2:%d:%d:%dm", rgb >> 16, (rgb >> 8) & 255, rgb & 255);
+		}
+		tty_write( console, buf, len );
+	}
 
     console->tty_attr = attr;
 }
@@ -322,10 +374,11 @@ static void init_tty_output( struct console *console )
     {
         /* initialize tty output, but don't flush */
         tty_write( console, "\x1b[2J", 4 ); /* clear screen */
-        set_tty_attr( console, console->active->attr );
+    	console->tty_attr = (struct ext_attr){COLOR_DEFAULT_FG, COLOR_DEFAULT_BG, 0};
+        set_tty_attr( console, console->active->ext_attr );
         tty_write( console, "\x1b[H", 3 );  /* move cursor to (0,0) */
     }
-    else console->tty_attr = empty_char_info.attr;
+    else console->tty_attr = (struct ext_attr){COLOR_DEFAULT_FG, COLOR_DEFAULT_BG, 0};
     console->tty_cursor_visible = TRUE;
 }
 
@@ -352,6 +405,88 @@ static void scroll_to_cursor( struct screen_buffer *screen_buffer )
     else if (screen_buffer->cursor_y > screen_buffer->win.bottom)
         screen_buffer->win.top = max( screen_buffer->cursor_y, h ) - h + 1;
     screen_buffer->win.bottom = screen_buffer->win.top + h - 1;
+}
+
+struct ext_attr legacy_to_attr(unsigned short legacy_attr)
+{
+    struct ext_attr result = {0};
+    int fg = legacy_attr & 0x0F;
+    int bg = legacy_attr & 0xF0;
+    result.fg = COLOR_INDEXED | ((fg & 4) >> 2) | ((fg & 1) << 2) | (fg & 10);
+    result.bg = COLOR_INDEXED | ((bg & 4) >> 2) | ((bg & 1) << 2) | (bg & 10);
+    if(legacy_attr & COMMON_LVB_REVERSE_VIDEO)
+        result.flags |= VT_REVERSE;
+    return result;
+}
+
+int color_to_legacy(unsigned int color, int fallback, unsigned int color_map[restrict 16]) {
+	// find closest available color to specified value
+	if(color == COLOR_DEFAULT_FG) return 7;
+	if(color == COLOR_DEFAULT_BG) return 0;
+	if((color & COLOR_INDEXED) && (color & 0xfff) < 16) {
+		color &= 15;
+		color = ((color & 4) >> 2) | ((color & 1) << 2) | (color & 10);
+		return color;
+	} else {
+		/* XXX fallback is BGR flipped */
+		int rgb = color_to_rgb(color, color_map, color_map[fallback]);
+		int cur_color = fallback;
+		int cur_dist = 196608;
+		int r = (rgb & 0xff0000) >> 16;
+		int g = (rgb & 0x00ff00) >>  8;
+		int b = (rgb & 0x0000ff) >>  0;
+		for(int i=0; i<16; i++) {
+			int b2 = (color_map[i] & 0xff0000) >> 16;
+			int g2 = (color_map[i] & 0x00ff00) >>  8;
+			int r2 = (color_map[i] & 0x0000ff) >>  0;
+			int dist = (r2-r)*(r2-r)+(g2-g)*(g2-g)+(b2-b)*(b2-b);
+			if(dist < cur_dist) {
+				cur_color = i;
+				cur_dist = dist;
+			}
+		}
+		// for some reason these are in ANSI order instead of legacy order NOPE
+		// cur_color = ((cur_color & 4) >> 2) | ((cur_color & 1) << 2) | (cur_color & 10);
+		return cur_color;
+	}
+}
+
+unsigned short ext_attr_to_legacy(struct ext_attr ea, unsigned int colormap[restrict 16]) {
+	unsigned int fg = ea.fg;
+	unsigned int bg = ea.bg;
+	unsigned int attr = ea.flags;
+	unsigned short legacy_attr = color_to_legacy(fg, 7, colormap) | (color_to_legacy(bg, 0, colormap) << 4);
+	if(attr & VT_BOLD)
+		legacy_attr |= FOREGROUND_INTENSITY;
+	/*
+	if(attr & VT_BLINK)
+		legacy_attr |= BACKGROUND_INTENSITY;
+	if(attr & (VT_UNDERLINE|VT_ITALIC)) {
+		legacy_attr &= ~FOREGROUND_RED;
+		legacy_attr |= COMMON_LVB_UNDERSCORE;
+	}
+	*/
+	if(attr & VT_REVERSE)
+		legacy_attr |= COMMON_LVB_REVERSE_VIDEO;
+	if(attr & VT_WIDE_LEFT)
+		legacy_attr |= COMMON_LVB_LEADING_BYTE;
+	if(attr & VT_WIDE_RIGHT)
+		legacy_attr |= COMMON_LVB_TRAILING_BYTE;
+	return legacy_attr;
+}
+
+char_info_t cell_to_legacy(struct ext_char_info ec, struct screen_buffer *screen_buffer) {
+	char_info_t result = {
+		ec.ch,
+		ext_attr_to_legacy(ec.ext_attr, screen_buffer->color_map)};
+	return result;
+}
+
+struct ext_char_info legacy_to_cell(char_info_t ci) {
+	struct ext_char_info result = {
+		ci.ch,
+		legacy_to_attr(ci.attr)};
+	return result;
 }
 
 static void update_output( struct screen_buffer *screen_buffer, RECT *rect )
@@ -388,7 +523,7 @@ static void update_output( struct screen_buffer *screen_buffer, RECT *rect )
         for (x = rect->left; x <= rect->right; x++)
         {
             ch = &screen_buffer->data[y * screen_buffer->width + x];
-            set_tty_attr( screen_buffer->console, ch->attr );
+            set_tty_attr( screen_buffer->console, legacy_to_attr(ch->attr) );
             set_tty_cursor( screen_buffer->console, x, y );
 
             if (x + trailing_spaces >= screen_buffer->width)
@@ -2046,6 +2181,7 @@ static NTSTATUS set_output_info( struct screen_buffer *screen_buffer,
     if (params->mask & SET_CONSOLE_OUTPUT_INFO_ATTR)
     {
         screen_buffer->attr = info->attr;
+		screen_buffer->ext_attr = legacy_to_attr(info->attr);
     }
     if (params->mask & SET_CONSOLE_OUTPUT_INFO_POPUP_ATTR)
     {
@@ -2103,10 +2239,64 @@ static NTSTATUS set_output_info( struct screen_buffer *screen_buffer,
     return STATUS_SUCCESS;
 }
 
+static void do_beep(struct console *console) {
+	if (console->is_unix)
+	{
+		tty_write( console, "\a", 1 );
+		tty_sync( console );
+	}
+	else
+	{
+		/* can't Beep because Beep calls us */
+		MessageBeep(-1);
+	}
+}
+
+int handle_char_processed_output(struct screen_buffer *screen_buffer, wchar_t ch, RECT *update_rect) {
+	size_t j;
+	switch (ch)
+	{
+		case '\b':
+			screen_buffer->cursor_x = get_bounded_cursor_x( screen_buffer );
+			if (screen_buffer->cursor_x) screen_buffer->cursor_x--;
+			return 1;
+		case '\t':
+			j = min( screen_buffer->width - screen_buffer->cursor_x, 8 - (screen_buffer->cursor_x % 8) );
+			if (!j) j = 8;
+			while (j--) write_char( screen_buffer, ' ', update_rect, NULL );
+			return 1;
+		case '\n':
+			if(!(screen_buffer->mode & DISABLE_NEWLINE_AUTO_RETURN))
+				screen_buffer->cursor_x = 0;
+			if (++screen_buffer->cursor_y == screen_buffer->height)
+				new_line( screen_buffer, update_rect );
+			else if (screen_buffer->mode & ENABLE_WRAP_AT_EOL_OUTPUT)
+			{
+				update_output( screen_buffer, update_rect );
+				set_tty_cursor( screen_buffer->console, screen_buffer->cursor_x, screen_buffer->cursor_y );
+			}
+			return 1;
+		case '\a':
+			do_beep(screen_buffer->console);
+			return 1;
+		case '\r':
+			screen_buffer->cursor_x = 0;
+			return 1;
+	}
+	return 0;
+}
+
+void handle_char_printable(struct screen_buffer *screen_buffer, WCHAR ch, RECT *update_rect)
+{
+	if (screen_buffer->cursor_x == screen_buffer->width && !(screen_buffer->mode & ENABLE_WRAP_AT_EOL_OUTPUT))
+		screen_buffer->cursor_x = update_rect->left;
+	write_char( screen_buffer, ch, update_rect, NULL );
+}
+
 static NTSTATUS write_console( struct screen_buffer *screen_buffer, const WCHAR *buffer, size_t len )
 {
     RECT update_rect;
-    size_t i, j;
+    size_t i;
 
     TRACE( "%s\n", debugstr_wn(buffer, len) );
 
@@ -2116,38 +2306,15 @@ static NTSTATUS write_console( struct screen_buffer *screen_buffer, const WCHAR 
     {
         if (screen_buffer->mode & ENABLE_PROCESSED_OUTPUT)
         {
-            switch (buffer[i])
-            {
-            case '\b':
-                screen_buffer->cursor_x = get_bounded_cursor_x( screen_buffer );
-                if (screen_buffer->cursor_x) screen_buffer->cursor_x--;
-                continue;
-            case '\t':
-                j = min( screen_buffer->width - screen_buffer->cursor_x, 8 - (screen_buffer->cursor_x % 8) );
-                if (!j) j = 8;
-                while (j--) write_char( screen_buffer, ' ', &update_rect, NULL );
-                continue;
-            case '\n':
-                screen_buffer->cursor_x = 0;
-                if (++screen_buffer->cursor_y == screen_buffer->height)
-                    new_line( screen_buffer, &update_rect );
-                else if (screen_buffer->mode & ENABLE_WRAP_AT_EOL_OUTPUT)
-                {
-                    update_output( screen_buffer, &update_rect );
-                    set_tty_cursor( screen_buffer->console, screen_buffer->cursor_x, screen_buffer->cursor_y );
-                }
-                continue;
-            case '\a':
-                FIXME( "beep\n" );
-                continue;
-            case '\r':
-                screen_buffer->cursor_x = 0;
-                continue;
-            }
+			if(screen_buffer->mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) {
+				if(handle_char_vt_output(screen_buffer, buffer[i], &update_rect))
+					continue;
+			} else {
+				if(handle_char_processed_output(screen_buffer, buffer[i], &update_rect))
+					continue;
+			}
         }
-        if (screen_buffer->cursor_x == screen_buffer->width && !(screen_buffer->mode & ENABLE_WRAP_AT_EOL_OUTPUT))
-            screen_buffer->cursor_x = update_rect.left;
-        write_char( screen_buffer, buffer[i], &update_rect, NULL );
+		handle_char_printable(screen_buffer, buffer[i], &update_rect);
     }
 
     if (screen_buffer->cursor_x == screen_buffer->width)
@@ -2353,7 +2520,7 @@ static NTSTATUS read_output( struct screen_buffer *screen_buffer, const struct c
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS fill_output( struct screen_buffer *screen_buffer, const struct condrv_fill_output_params *params )
+NTSTATUS fill_output( struct screen_buffer *screen_buffer, const struct condrv_fill_output_params *params )
 {
     char_info_t *end, *dest;
     DWORD i, count, *result;
@@ -2397,6 +2564,12 @@ static NTSTATUS fill_output( struct screen_buffer *screen_buffer, const struct c
                  params->y + params->x / screen_buffer->width,
                  (params->x + i - 1) % screen_buffer->width,
                  params->y + (params->x + i - 1) / screen_buffer->width );
+		if(update_rect.bottom != update_rect.top) {
+			/* since this fills a linear wrapping range of characters,
+			 * just update the whole width if we wrapped */
+			update_rect.left = 0;
+			update_rect.right = screen_buffer->width - 1;
+		}
         update_output( screen_buffer, &update_rect );
         tty_sync( screen_buffer->console );
     }
@@ -2406,7 +2579,7 @@ static NTSTATUS fill_output( struct screen_buffer *screen_buffer, const struct c
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS scroll_output( struct screen_buffer *screen_buffer, const struct condrv_scroll_params *params )
+NTSTATUS scroll_output( struct screen_buffer *screen_buffer, const struct condrv_scroll_params *params )
 {
     int x, y, xsrc, ysrc, w, h;
     char_info_t *psrc, *pdst;
@@ -2806,11 +2979,7 @@ static NTSTATUS console_input_ioctl( struct console *console, unsigned int code,
 
     case IOCTL_CONDRV_BEEP:
         if (in_size || *out_size) return STATUS_INVALID_PARAMETER;
-        if (console->is_unix)
-        {
-            tty_write( console, "\a", 1 );
-            tty_sync( console );
-        }
+		do_beep(console);
         return STATUS_SUCCESS;
 
     case IOCTL_CONDRV_FLUSH:
@@ -2982,7 +3151,8 @@ static void teardown( struct console *console )
 {
     if (console->is_unix)
     {
-        set_tty_attr( console, empty_char_info.attr );
+		struct ext_attr blank_attr = {COLOR_DEFAULT_FG, COLOR_DEFAULT_BG, 0};
+        set_tty_attr( console, blank_attr );
         tty_flush( console );
     }
     if (console->win)
@@ -3065,8 +3235,16 @@ int __cdecl wmain(int argc, WCHAR *argv[])
     if (!(console.active = create_screen_buffer( &console, 1, width, height ))) return 1;
     if (headless)
     {
+		static const COLORREF color_map[] =
+		{
+			RGB(0x00, 0x00, 0x00), RGB(0x00, 0x00, 0x80), RGB(0x00, 0x80, 0x00), RGB(0x00, 0x80, 0x80),
+			RGB(0x80, 0x00, 0x00), RGB(0x80, 0x00, 0x80), RGB(0x80, 0x80, 0x00), RGB(0xC0, 0xC0, 0xC0),
+			RGB(0x80, 0x80, 0x80), RGB(0x00, 0x00, 0xFF), RGB(0x00, 0xFF, 0x00), RGB(0x00, 0xFF, 0xFF),
+			RGB(0xFF, 0x00, 0x00), RGB(0xFF, 0x00, 0xFF), RGB(0xFF, 0xFF, 0x00), RGB(0xFF, 0xFF, 0xFF)
+		};
         console.tty_input  = GetStdHandle( STD_INPUT_HANDLE );
         console.tty_output = GetStdHandle( STD_OUTPUT_HANDLE );
+		memcpy(console.active->color_map, color_map, 16*sizeof(COLORREF));
 
         if (console.tty_input || console.tty_output)
         {

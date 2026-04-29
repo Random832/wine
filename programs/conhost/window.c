@@ -452,7 +452,6 @@ static void save_config( const WCHAR *key_name, const struct console_config *con
 static void fill_mem_dc( struct console *console, const RECT *update )
 {
     unsigned int i, j, k;
-    unsigned int attr;
     char_info_t *cell;
     HFONT old_font;
     HBRUSH brush;
@@ -472,9 +471,16 @@ static void fill_mem_dc( struct console *console, const RECT *update )
         cell = &console->active->data[j * console->active->width];
         for (i = update->left; i <= update->right; i++)
         {
-            attr = cell[i].attr;
-            SetBkColor( console->window->mem_dc, console->active->color_map[(attr >> 4) & 0x0F] );
-            SetTextColor( console->window->mem_dc, console->active->color_map[attr & 0x0F] );
+			int fg, bg, attr = cell[i].attr;
+			if(attr & COMMON_LVB_REVERSE_VIDEO) {
+				bg = attr & 0x0F;
+				fg = (attr & 0xF0) >> 4;
+			} else {
+				fg = attr & 0x0F;
+				bg = (attr & 0xF0) >> 4;
+			}
+            SetBkColor( console->window->mem_dc, console->active->color_map[bg] );
+            SetTextColor( console->window->mem_dc, console->active->color_map[fg] );
             for (k = i; k <= update->right && cell[k].attr == attr; k++)
             {
                 line[k - i] = cell[k].ch;
@@ -483,7 +489,7 @@ static void fill_mem_dc( struct console *console, const RECT *update )
             ExtTextOutW( console->window->mem_dc, i * console->active->font.width,
                          j * console->active->font.height, 0, NULL, line, k - i, dx );
             if (console->window->ext_leading &&
-                (brush = CreateSolidBrush( console->active->color_map[(attr >> 4) & 0x0F] )))
+                (brush = CreateSolidBrush( console->active->color_map[bg] )))
             {
                 r.left   = i * console->active->font.width;
                 r.top    = (j + 1) * console->active->font.height - console->window->ext_leading;

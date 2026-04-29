@@ -9,4 +9,6 @@ VER_PRODUCTVERSION = 6,1,7601,22045
 SOURCES = \
 	conhost.c \
 	conhost.rc \
-	window.c
+	window.c \
+	vt_parser.c \
+	ansi.c

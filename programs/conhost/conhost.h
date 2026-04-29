@@ -23,6 +23,8 @@
 
 #include <stdarg.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
 
 #include <ntstatus.h>
 #include <windef.h>
@@ -71,6 +73,25 @@ struct edit_line
     unsigned int           ctrl_mask;           /* mask for ctrl characters for completion */
 };
 
+#define VT_BOLD        0x0008
+#define VT_DIM         0x0002
+#define VT_ITALIC      0x0004
+#define VT_BLINK       0x0080
+#define VT_WIDE_LEFT   0x0100 /* COMMON_LVB_LEADING_BYTE */
+#define VT_WIDE_RIGHT  0x0200 /* COMMON_LVB_TRAILING_BYTE */
+#define VT_REVERSE     0x4000 /* COMMON_LVB_REVERSE_VIDEO */
+#define VT_UNDERLINE   0x8000 /* COMMON_LVB_UNDERSCORE */
+
+#define COLOR_INDEXED 0x01000000
+#define COLOR_DEFAULT_FG (COLOR_INDEXED|261)
+#define COLOR_DEFAULT_BG (COLOR_INDEXED|262)
+
+struct ext_attr {
+	unsigned int fg; /* foreground */
+	unsigned int bg; /* background */
+	unsigned int flags; /* attribute flags */
+};
+
 struct console
 {
     HANDLE                 server;              /* console server handle */
@@ -108,8 +129,31 @@ struct console
     size_t                 tty_buffer_count;    /* tty buffer size */
     unsigned int           tty_cursor_x;        /* tty cursor position */
     unsigned int           tty_cursor_y;
-    unsigned int           tty_attr;            /* current tty char attributes */
+    struct ext_attr   tty_attr;            /* current tty char attributes */
     int                    tty_cursor_visible;  /* tty cursor visibility flag */
+};
+
+struct vt_csiparam {
+	/* Maximum value required by ANSI is 9999.
+	 * Maximum value required by DEC is 16383. */
+	unsigned short value : 14;
+	unsigned short is_subparam : 1; /* Was this introduced with a : instead of ; */
+};
+
+#define VT_MAX_CSI_PARAMS 16
+#define VT_MAX_CSI_PARAM_VAL 16383
+struct vt_parse_state {
+	uint_least8_t state;
+	uint_least8_t nparam;
+	bool ignore;
+	char csiprivate;
+	char intermediate;
+	struct vt_csiparam csiparam[VT_MAX_CSI_PARAMS];
+};
+
+struct ext_char_info {
+	wchar_t ch;
+	struct ext_attr ext_attr;
 };
 
 struct screen_buffer
@@ -132,6 +176,9 @@ struct screen_buffer
     RECT                   win;                 /* current visible window on the screen buffer */
     struct font_info       font;                /* console font information */
     struct wine_rb_entry   entry;               /* map entry */
+	struct ext_attr   ext_attr;            /* current attribute including all flags */
+	struct vt_parse_state  vt_parse_state;
+	RECT                   vt_scroll_region;
 };
 
 /* conhost.c */
@@ -217,3 +264,5 @@ static inline unsigned int get_bounded_cursor_x( struct screen_buffer *screen_bu
 #define IDC_CNF_WIN_HEIGHT_UD   0x0308
 #define IDC_CNF_CLOSE_EXIT      0x0309
 #define IDC_CNF_EDITION_MODE    0x030a
+
+int handle_char_vt_output( struct screen_buffer *screen_buffer, WCHAR ch, RECT *update_rect);
