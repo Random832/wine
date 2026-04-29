@@ -92,6 +92,11 @@ struct ext_attr {
 	unsigned int flags; /* attribute flags */
 };
 
+struct cell {
+	wchar_t ch;
+	struct ext_attr ext_attr;
+};
+
 struct console
 {
     HANDLE                 server;              /* console server handle */
@@ -167,16 +172,18 @@ struct screen_buffer
     unsigned int           cursor_visible;      /* cursor visibility flag */
     unsigned int           cursor_x;            /* position of cursor */
     unsigned int           cursor_y;            /* position of cursor */
-    unsigned short         attr;                /* default fill attributes (screen colors) */
-    unsigned short         popup_attr;          /* pop-up color attributes */
+	unsigned int           color_fg;            /* default fill attributes (screen colors) */
+	unsigned int           color_bg;            /* default fill attributes (screen colors) */
+	unsigned int           color_popup_fg;      /* pop-up color attributes */
+	unsigned int           color_popup_bg;      /* pop-up color attributes */
     unsigned int           max_width;           /* size (w-h) of the window given font size */
     unsigned int           max_height;
-    char_info_t           *data;                /* the data for each cell - a width x height matrix */
+    struct cell           *data;                /* the data for each cell - a width x height matrix */
     unsigned int           color_map[16];       /* color table */
     RECT                   win;                 /* current visible window on the screen buffer */
     struct font_info       font;                /* console font information */
     struct wine_rb_entry   entry;               /* map entry */
-	struct ext_attr   ext_attr;            /* current attribute including all flags */
+	struct ext_attr        ext_attr;            /* current attribute including all flags */
 	struct vt_parse_state  vt_parse_state;
 	RECT                   vt_scroll_region;
 };
@@ -266,3 +273,8 @@ static inline unsigned int get_bounded_cursor_x( struct screen_buffer *screen_bu
 #define IDC_CNF_EDITION_MODE    0x030a
 
 int handle_char_vt_output( struct screen_buffer *screen_buffer, WCHAR ch, RECT *update_rect);
+
+// TMP, i'm going to fix everything to use BGR after this is merged
+static inline unsigned int flip_bgr(unsigned int input) {
+	return (input & 0xff00ff00) | ((input & 0xff) << 16) | ((input & 0xff0000) >> 16);
+}

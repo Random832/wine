@@ -29,7 +29,8 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(console);
 
-static const char_info_t empty_char_info = { ' ', 0x0007 };  /* white on black space */
+static const struct ext_attr empty_attr = { COLOR_DEFAULT_FG, COLOR_DEFAULT_BG };
+static const struct cell     empty_cell = { ' ', empty_attr };
 
 static CRITICAL_SECTION console_section;
 static CRITICAL_SECTION_DEBUG critsect_debug =
@@ -93,8 +94,10 @@ static struct screen_buffer *create_screen_buffer( struct console *console, int 
         screen_buffer->max_height = console->active->max_height;
         screen_buffer->win.right  = console->active->win.right  - console->active->win.left;
         screen_buffer->win.bottom = console->active->win.bottom - console->active->win.top;
-        screen_buffer->attr       = console->active->attr;
-        screen_buffer->popup_attr = console->active->attr;
+        screen_buffer->color_fg   = console->active->color_fg;
+        screen_buffer->color_bg   = console->active->color_bg;
+        screen_buffer->color_popup_fg = console->active->color_popup_fg;
+        screen_buffer->color_popup_bg = console->active->color_popup_bg;
         screen_buffer->font       = console->active->font;
         screen_buffer->ext_attr   = console->active->ext_attr;
         memcpy( screen_buffer->color_map, console->active->color_map, sizeof(console->active->color_map) );
@@ -118,8 +121,10 @@ static struct screen_buffer *create_screen_buffer( struct console *console, int 
         screen_buffer->max_height  = height;
         screen_buffer->win.right   = width - 1;
         screen_buffer->win.bottom  = height - 1;
-        screen_buffer->attr        = FOREGROUND_BLUE|FOREGROUND_GREEN|FOREGROUND_RED;
-        screen_buffer->popup_attr  = 0xf5;
+        screen_buffer->color_fg    = 0xcccccc;
+        screen_buffer->color_bg    = 0x333333;
+        screen_buffer->color_popup_fg = 0xaa00aa;
+        screen_buffer->color_popup_bg = 0xffffff;
         screen_buffer->font.weight = FW_NORMAL;
         screen_buffer->font.pitch_family = FIXED_PITCH | FF_DONTCARE;
         screen_buffer->ext_attr    = (struct ext_attr) { COLOR_DEFAULT_FG, COLOR_DEFAULT_BG, 0 };
@@ -140,7 +145,7 @@ static struct screen_buffer *create_screen_buffer( struct console *console, int 
     }
 
     /* clear the first row */
-    for (i = 0; i < screen_buffer->width; i++) screen_buffer->data[i] = empty_char_info;
+    for (i = 0; i < screen_buffer->width; i++) screen_buffer->data[i] = empty_cell;
     /* and copy it to all other rows */
     for (i = 1; i < screen_buffer->height; i++)
         memcpy( &screen_buffer->data[i * screen_buffer->width], screen_buffer->data,
@@ -475,24 +480,28 @@ unsigned short ext_attr_to_legacy(struct ext_attr ea, unsigned int colormap[rest
 	return legacy_attr;
 }
 
-char_info_t cell_to_legacy(struct ext_char_info ec, struct screen_buffer *screen_buffer) {
+char_info_t cell_to_legacy(struct cell ec, struct screen_buffer *screen_buffer) {
 	char_info_t result = {
 		ec.ch,
 		ext_attr_to_legacy(ec.ext_attr, screen_buffer->color_map)};
 	return result;
 }
 
-struct ext_char_info legacy_to_cell(char_info_t ci) {
-	struct ext_char_info result = {
+struct cell legacy_to_cell(char_info_t ci) {
+	struct cell result = {
 		ci.ch,
 		legacy_to_attr(ci.attr)};
 	return result;
 }
 
+static inline bool is_empty_cell(struct cell ch) {
+	return ch.ch == ' ' && ch.ext_attr.bg == COLOR_DEFAULT_BG && !(ch.ext_attr.flags & (VT_UNDERLINE|VT_REVERSE));
+}
+
 static void update_output( struct screen_buffer *screen_buffer, RECT *rect )
 {
     int x, y, size, trailing_spaces;
-    char_info_t *ch;
+    struct cell *ch;
     char buf[8];
     WCHAR wch;
     const unsigned int mask = (1u << '\0') | (1u << '\b') | (1u << '\t') | (1u << '\n') | (1u << '\a') | (1u << '\r');
@@ -516,14 +525,14 @@ static void update_output( struct screen_buffer *screen_buffer, RECT *rect )
         for (trailing_spaces = 0; trailing_spaces < screen_buffer->width; trailing_spaces++)
         {
             ch = &screen_buffer->data[(y + 1) * screen_buffer->width - trailing_spaces - 1];
-            if (ch->ch != ' ' || ch->attr != 7) break;
+            if (!is_empty_cell(*ch)) break;
         }
         if (trailing_spaces < 4) trailing_spaces = 0;
 
         for (x = rect->left; x <= rect->right; x++)
         {
             ch = &screen_buffer->data[y * screen_buffer->width + x];
-            set_tty_attr( screen_buffer->console, legacy_to_attr(ch->attr) );
+            set_tty_attr( screen_buffer->console, ch->ext_attr );
             set_tty_cursor( screen_buffer->console, x, y );
 
             if (x + trailing_spaces >= screen_buffer->width)
@@ -559,7 +568,7 @@ static void new_line( struct screen_buffer *screen_buffer, RECT *update_rect )
     memmove( screen_buffer->data, screen_buffer->data + screen_buffer->width,
              screen_buffer->width * (screen_buffer->height - 1) * sizeof(*screen_buffer->data) );
     for (i = 0; i < screen_buffer->width; i++)
-        screen_buffer->data[screen_buffer->width * (screen_buffer->height - 1) + i] = empty_char_info;
+        screen_buffer->data[screen_buffer->width * (screen_buffer->height - 1) + i] = empty_cell;
     if (is_active( screen_buffer ))
     {
         screen_buffer->console->tty_cursor_y--;
@@ -587,7 +596,7 @@ static void write_char( struct screen_buffer *screen_buffer, WCHAR ch, RECT *upd
     }
 
     screen_buffer->data[screen_buffer->cursor_y * screen_buffer->width + screen_buffer->cursor_x].ch = ch;
-    screen_buffer->data[screen_buffer->cursor_y * screen_buffer->width + screen_buffer->cursor_x].attr = screen_buffer->attr;
+    screen_buffer->data[screen_buffer->cursor_y * screen_buffer->width + screen_buffer->cursor_x].ext_attr = screen_buffer->ext_attr;
     update_rect->left   = min( update_rect->left,   screen_buffer->cursor_x );
     update_rect->top    = min( update_rect->top,    screen_buffer->cursor_y );
     update_rect->right  = max( update_rect->right,  screen_buffer->cursor_x );
@@ -2035,8 +2044,8 @@ static NTSTATUS get_output_info( struct screen_buffer *screen_buffer, size_t *ou
     info->cursor_y       = screen_buffer->cursor_y;
     info->width          = screen_buffer->width;
     info->height         = screen_buffer->height;
-    info->attr           = screen_buffer->attr;
-    info->popup_attr     = screen_buffer->popup_attr;
+    info->attr           = ext_attr_to_legacy(screen_buffer->ext_attr, screen_buffer->color_map);
+    info->popup_attr     = ext_attr_to_legacy((struct ext_attr){screen_buffer->color_popup_fg, screen_buffer->color_popup_bg}, screen_buffer->color_map);
     info->win_left       = screen_buffer->win.left;
     info->win_top        = screen_buffer->win.top;
     info->win_right      = screen_buffer->win.right;
@@ -2073,7 +2082,7 @@ void notify_screen_buffer_size( struct screen_buffer *screen_buffer )
 NTSTATUS change_screen_buffer_size( struct screen_buffer *screen_buffer, int new_width, int new_height )
 {
     int i, old_width, old_height, copy_width, copy_height;
-    char_info_t *new_data;
+    struct cell *new_data;
 
     if (!(new_data = malloc( new_width * new_height * sizeof(*new_data) ))) return STATUS_NO_MEMORY;
 
@@ -2093,7 +2102,7 @@ NTSTATUS change_screen_buffer_size( struct screen_buffer *screen_buffer, int new
     if (new_width > old_width)
     {
         /* fill first row */
-        for (i = old_width; i < new_width; i++) new_data[i] = empty_char_info;
+        for (i = old_width; i < new_width; i++) new_data[i] = empty_cell;
         /* and blast it to the other rows */
         for (i = 1; i < copy_height; i++)
             memcpy( &new_data[i * new_width + old_width], &new_data[old_width],
@@ -2104,7 +2113,7 @@ NTSTATUS change_screen_buffer_size( struct screen_buffer *screen_buffer, int new
     if (new_height > old_height)
     {
         /* fill first row */
-        for (i = 0; i < new_width; i++) new_data[old_height * new_width + i] = empty_char_info;
+        for (i = 0; i < new_width; i++) new_data[old_height * new_width + i] = empty_cell;
         /* and blast it to the other rows */
         for (i = old_height+1; i < new_height; i++)
             memcpy( &new_data[i * new_width], &new_data[old_height * new_width],
@@ -2180,12 +2189,13 @@ static NTSTATUS set_output_info( struct screen_buffer *screen_buffer,
     }
     if (params->mask & SET_CONSOLE_OUTPUT_INFO_ATTR)
     {
-        screen_buffer->attr = info->attr;
 		screen_buffer->ext_attr = legacy_to_attr(info->attr);
     }
     if (params->mask & SET_CONSOLE_OUTPUT_INFO_POPUP_ATTR)
     {
-        screen_buffer->popup_attr = info->popup_attr;
+		struct ext_attr ext_attr = legacy_to_attr(info->popup_attr);
+		screen_buffer->color_popup_fg = ext_attr.fg;
+		screen_buffer->color_popup_bg = ext_attr.bg;
     }
     if (params->mask & SET_CONSOLE_OUTPUT_INFO_DISPLAY_WINDOW)
     {
@@ -2342,7 +2352,7 @@ static NTSTATUS write_output( struct screen_buffer *screen_buffer, const struct 
                               size_t in_size, size_t *out_size )
 {
     unsigned int i, entry_size, entry_cnt, x, y;
-    char_info_t *dest;
+    struct cell *dest;
     char *src;
 
     enter_absolute_mode( screen_buffer->console );
@@ -2381,10 +2391,10 @@ static NTSTATUS write_output( struct screen_buffer *screen_buffer, const struct 
             dest->ch = *(const WCHAR *)src;
             break;
         case CHAR_INFO_MODE_ATTR:
-            dest->attr = *(const unsigned short *)src;
+            dest->ext_attr = legacy_to_attr(*(const unsigned short *)src);
             break;
         case CHAR_INFO_MODE_TEXTATTR:
-            *dest = *(const char_info_t *)src;
+            *dest = legacy_to_cell(*(const char_info_t *)src);
             break;
         default:
             return STATUS_INVALID_PARAMETER;
@@ -2460,7 +2470,7 @@ static NTSTATUS read_output( struct screen_buffer *screen_buffer, const struct c
     case CHAR_INFO_MODE_TEXT:
         {
             WCHAR *data;
-            char_info_t *src;
+            struct cell *src;
             if (x >= screen_buffer->width || y >= screen_buffer->height)
             {
                 *out_size = 0;
@@ -2477,7 +2487,7 @@ static NTSTATUS read_output( struct screen_buffer *screen_buffer, const struct c
     case CHAR_INFO_MODE_ATTR:
         {
             unsigned short *data;
-            char_info_t *src;
+            struct cell *src;
             if (x >= screen_buffer->width || y >= screen_buffer->height)
             {
                 *out_size = 0;
@@ -2488,7 +2498,7 @@ static NTSTATUS read_output( struct screen_buffer *screen_buffer, const struct c
                          *out_size / sizeof(*data) );
             *out_size = count * sizeof(*data);
             if (!(data = alloc_ioctl_buffer( *out_size ))) return STATUS_NO_MEMORY;
-            for (i = 0; i < count; i++) data[i] = src[i].attr;
+            for (i = 0; i < count; i++) data[i] = ext_attr_to_legacy(src[i].ext_attr, screen_buffer->color_map);
         }
         break;
     case CHAR_INFO_MODE_TEXTATTR:
@@ -2508,8 +2518,9 @@ static NTSTATUS read_output( struct screen_buffer *screen_buffer, const struct c
             data = (char_info_t *)(region + 1);
             for (i = 0; i < count; i++)
             {
-                memcpy( &data[i * width], &screen_buffer->data[(y + i) * screen_buffer->width + x],
-                        width * sizeof(*data) );
+				for(int j = 0; j < width; j++) {
+					data[i * width + j] = cell_to_legacy(screen_buffer->data[(y + i) * screen_buffer->width + x + j], screen_buffer);
+				}
             }
         }
         break;
@@ -2522,7 +2533,7 @@ static NTSTATUS read_output( struct screen_buffer *screen_buffer, const struct c
 
 NTSTATUS fill_output( struct screen_buffer *screen_buffer, const struct condrv_fill_output_params *params )
 {
-    char_info_t *end, *dest;
+    struct cell *end, *dest;
     DWORD i, count, *result;
 
     TRACE( "(%u %u) mode %u\n", params->x, params->y, params->mode );
@@ -2543,13 +2554,13 @@ NTSTATUS fill_output( struct screen_buffer *screen_buffer, const struct condrv_f
         for (i = 0; i < count; i++) dest[i].ch = params->ch;
         break;
     case CHAR_INFO_MODE_ATTR:
-        for (i = 0; i < count; i++) dest[i].attr = params->attr;
+        for (i = 0; i < count; i++) dest[i].ext_attr = legacy_to_attr(params->attr);
         break;
     case CHAR_INFO_MODE_TEXTATTR:
         for (i = 0; i < count; i++)
         {
-            dest[i].ch   = params->ch;
-            dest[i].attr = params->attr;
+            dest[i].ch       = params->ch;
+            dest[i].ext_attr = legacy_to_attr(params->attr);
         }
         break;
     default:
@@ -2582,7 +2593,7 @@ NTSTATUS fill_output( struct screen_buffer *screen_buffer, const struct condrv_f
 NTSTATUS scroll_output( struct screen_buffer *screen_buffer, const struct condrv_scroll_params *params )
 {
     int x, y, xsrc, ysrc, w, h;
-    char_info_t *psrc, *pdst;
+    struct cell *psrc, *pdst;
     SMALL_RECT src, dst;
     RECT update_rect;
     SMALL_RECT clip;
@@ -2671,7 +2682,7 @@ NTSTATUS scroll_output( struct screen_buffer *screen_buffer, const struct condrv
             if (dst.Left <= src.Left) left  = max( left, dst.Right + 1 );
             if (dst.Left >= src.Left) right = min( right, dst.Left - 1 );
         }
-        for (x = left; x <= right; x++) screen_buffer->data[y * screen_buffer->width + x] = params->fill;
+        for (x = left; x <= right; x++) screen_buffer->data[y * screen_buffer->width + x] = legacy_to_cell(params->fill); // XXX PERF
     }
 
     SetRect( &update_rect, min( src.Left, dst.Left ), min( src.Top, dst.Top ),

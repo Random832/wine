@@ -448,11 +448,15 @@ static void save_config( const WCHAR *key_name, const struct console_config *con
     RegCloseKey(key);
 }
 
+static inline int attr_match(struct ext_attr a, struct ext_attr b) {
+	return a.fg == b.fg && a.bg == b.bg && a.flags == b.flags;
+}
+
 /* fill memory DC with current cells values */
 static void fill_mem_dc( struct console *console, const RECT *update )
 {
     unsigned int i, j, k;
-    char_info_t *cell;
+    struct cell *cell;
     HFONT old_font;
     HBRUSH brush;
     WCHAR *line;
@@ -471,17 +475,18 @@ static void fill_mem_dc( struct console *console, const RECT *update )
         cell = &console->active->data[j * console->active->width];
         for (i = update->left; i <= update->right; i++)
         {
-			int fg, bg, attr = cell[i].attr;
-			if(attr & COMMON_LVB_REVERSE_VIDEO) {
-				bg = attr & 0x0F;
-				fg = (attr & 0xF0) >> 4;
-			} else {
-				fg = attr & 0x0F;
-				bg = (attr & 0xF0) >> 4;
+			unsigned int fg = color_to_rgb(cell[i].ext_attr.fg, console->active->color_map, 0xcccccc);
+			unsigned int bg = color_to_rgb(cell[i].ext_attr.bg, console->active->color_map, 0xcccccc); 
+			if(cell[i].ext_attr.flags & VT_REVERSE) {
+				unsigned int tmp = fg;
+				fg = bg;
+				bg = tmp;
 			}
-            SetBkColor( console->window->mem_dc, console->active->color_map[bg] );
-            SetTextColor( console->window->mem_dc, console->active->color_map[fg] );
-            for (k = i; k <= update->right && cell[k].attr == attr; k++)
+			fg = flip_bgr(fg);
+			bg = flip_bgr(bg);
+            SetBkColor( console->window->mem_dc, bg );
+            SetTextColor( console->window->mem_dc, fg );
+            for (k = i; k <= update->right && attr_match(cell[k].ext_attr, cell[i].ext_attr); k++)
             {
                 line[k - i] = cell[k].ch;
                 dx[k - i] = console->active->font.width;
@@ -1809,8 +1814,10 @@ static void apply_config( struct console *console, const struct console_config *
 
     console->active->cursor_size = config->cursor_size;
     console->active->cursor_visible = config->cursor_visible;
-    console->active->attr = config->attr;
-    console->active->popup_attr = config->popup_attr;
+    console->active->color_fg   = 0xcccccc; /* TODO */
+    console->active->color_bg   = 0x000000; /* TODO */
+    console->active->color_popup_bg = 0xffffff; /* TODO */
+    console->active->color_popup_bg = 0xaa00aa; /* TODO */
     console->active->win.left   = config->win_pos.X;
     console->active->win.top    = config->win_pos.Y;
     console->active->win.right  = config->win_pos.X + config->win_width - 1;
@@ -1851,8 +1858,8 @@ static void current_config( struct console *console, struct console_config *conf
 
     config->cursor_size = console->active->cursor_size;
     config->cursor_visible = console->active->cursor_visible;
-    config->attr = console->active->attr;
-    config->popup_attr = console->active->popup_attr;
+    config->attr = 7; // console->active->attr; TODO
+    config->popup_attr = 0xf5; //console->active->popup_attr;
     memcpy( config->color_map, console->active->color_map, sizeof(config->color_map) );
 
     config->cell_width  = console->active->font.width;

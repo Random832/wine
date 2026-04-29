@@ -18,7 +18,7 @@ static inline int clamp_add(int a, int b, int min, int max) {
 }
 
 void dec_aligntest(struct screen_buffer *screen_buffer, RECT *update_rect) {
-	char_info_t E = {L'E', screen_buffer->attr};
+	struct cell E = {L'E', {COLOR_DEFAULT_FG, COLOR_DEFAULT_BG}};
 	for(int i=0; i<screen_buffer->width*screen_buffer->height; i++)
 		screen_buffer->data[i] = E;
 	update_rect->top    = 0;
@@ -119,7 +119,6 @@ void sgrfunc(struct screen_buffer *screen_buffer, int f, int *ip) {
 	screen_buffer->ext_attr.flags = attr;
 	screen_buffer->ext_attr.fg = fg;
 	screen_buffer->ext_attr.bg = bg;
-	screen_buffer->attr = ext_attr_to_legacy(screen_buffer->ext_attr, screen_buffer->color_map);
 }
 
 void ansi_sgr(struct screen_buffer *screen_buffer) {
@@ -135,7 +134,7 @@ void ansi_erase(struct screen_buffer *screen_buffer, WCHAR ch, RECT *update_rect
 	struct condrv_fill_output_params param;
 	int m = PARAM(0);
 	param.ch = ' ';
-	param.attr = screen_buffer->attr;
+	param.attr = ext_attr_to_legacy(screen_buffer->ext_attr, screen_buffer->color_map); // TODO
 	param.mode = CHAR_INFO_MODE_TEXTATTR;
 	if(ch == 'J') {
 		int top = screen_buffer->win.top;
@@ -214,7 +213,7 @@ void ansi_insdel(struct screen_buffer *screen_buffer, WCHAR ch, RECT *update_rec
 	int x = screen_buffer->cursor_x;
 	int y = screen_buffer->cursor_y;
 	int n = PARAM(0);
-	params.fill = (char_info_t){' ', screen_buffer->attr};
+	params.fill = (char_info_t){' ', ext_attr_to_legacy(screen_buffer->ext_attr, screen_buffer->color_map)}; // TODO
 	params.clip = get_effective_scroll_region(screen_buffer);
 	if(n <= 0) n = 1;
 	// x1 y1 x2 y2 xn yn
