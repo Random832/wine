@@ -81,10 +81,16 @@ struct edit_line
 #define VT_WIDE_RIGHT  0x0200 /* COMMON_LVB_TRAILING_BYTE */
 #define VT_REVERSE     0x4000 /* COMMON_LVB_REVERSE_VIDEO */
 #define VT_UNDERLINE   0x8000 /* COMMON_LVB_UNDERSCORE */
+#define VT_OVERLINE    0x0400 /* COMMON_LVB_GRID_HORIZONTAL */
 
 #define COLOR_INDEXED 0x01000000
 #define COLOR_DEFAULT_FG (COLOR_INDEXED|261)
 #define COLOR_DEFAULT_BG (COLOR_INDEXED|262)
+
+/* 0x2000 is an unused attribute bit, use this when we need to call ioctls from the ansi code */
+#define ATTR_USE_DEFAULT        0x2000
+#define ATTR_USE_CURRENT_COLORS 0x2001
+#define ATTR_USE_CURRENT        0x2002
 
 struct ext_attr {
 	unsigned int fg; /* foreground */
@@ -273,8 +279,3 @@ static inline unsigned int get_bounded_cursor_x( struct screen_buffer *screen_bu
 #define IDC_CNF_EDITION_MODE    0x030a
 
 int handle_char_vt_output( struct screen_buffer *screen_buffer, WCHAR ch, RECT *update_rect);
-
-// TMP, i'm going to fix everything to use BGR after this is merged
-static inline unsigned int flip_bgr(unsigned int input) {
-	return (input & 0xff00ff00) | ((input & 0xff) << 16) | ((input & 0xff0000) >> 16);
-}

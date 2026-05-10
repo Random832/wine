@@ -68,9 +68,11 @@ void sgrfunc(struct screen_buffer *screen_buffer, int f, int *ip) {
 		case 5: case 6: attr |= VT_UNDERLINE; break;
 		case 7: attr |= VT_REVERSE; break;
 		case 21: attr |= VT_UNDERLINE; break; /* double underline */
+	   	case 53: attr |= VT_OVERLINE; break;
 		case 22: attr &= ~(VT_BOLD | VT_DIM); break;
 		case 23: attr &= ~VT_ITALIC; break;
 	   	case 24: attr &= ~VT_UNDERLINE; break;
+	   	case 55: attr &= ~VT_OVERLINE; break;
 		case 27: attr &= ~VT_REVERSE; break;
 		case 30: case 31: case 32: case 33: case 34: case 35: case 36: case 37:
 				 fg = COLOR_INDEXED|(f-30); break;
@@ -88,9 +90,9 @@ void sgrfunc(struct screen_buffer *screen_buffer, int f, int *ip) {
 						 g = parser->csiparam[++*ip].value;
 						 b = parser->csiparam[++*ip].value;
 						 if(f == 48)
-							 bg = ((r & 0xff) << 16) | ((g & 0xff) << 8) | (b & 0xff);
+							 bg = ((b & 0xff) << 16) | ((g & 0xff) << 8) | (r & 0xff);
 						 else
-							 fg = ((r & 0xff) << 16) | ((g & 0xff) << 8) | (b & 0xff);
+							 fg = ((b & 0xff) << 16) | ((g & 0xff) << 8) | (r & 0xff);
 					 }
 					 else if(t == 5) {
 						 int i;
@@ -134,7 +136,7 @@ void ansi_erase(struct screen_buffer *screen_buffer, WCHAR ch, RECT *update_rect
 	struct condrv_fill_output_params param;
 	int m = PARAM(0);
 	param.ch = ' ';
-	param.attr = ext_attr_to_legacy(screen_buffer->ext_attr, screen_buffer->color_map); // TODO
+	param.attr = ATTR_USE_CURRENT_COLORS; // ext_attr_to_legacy(screen_buffer->ext_attr, screen_buffer->color_map);
 	param.mode = CHAR_INFO_MODE_TEXTATTR;
 	if(ch == 'J') {
 		int top = screen_buffer->win.top;
@@ -213,7 +215,7 @@ void ansi_insdel(struct screen_buffer *screen_buffer, WCHAR ch, RECT *update_rec
 	int x = screen_buffer->cursor_x;
 	int y = screen_buffer->cursor_y;
 	int n = PARAM(0);
-	params.fill = (char_info_t){' ', ext_attr_to_legacy(screen_buffer->ext_attr, screen_buffer->color_map)}; // TODO
+	params.fill = (char_info_t){' ', ATTR_USE_CURRENT_COLORS};
 	params.clip = get_effective_scroll_region(screen_buffer);
 	if(n <= 0) n = 1;
 	// x1 y1 x2 y2 xn yn
@@ -241,7 +243,34 @@ void ansi_insdel(struct screen_buffer *screen_buffer, WCHAR ch, RECT *update_rec
 }
 
 void c0_execute(struct screen_buffer *screen_buffer, WCHAR ch, RECT *update_rect) {
-	// XXX need to handle scrolling region in newline
-	if(handle_char_processed_output(screen_buffer, ch, update_rect))
-		return;
+	size_t j;
+	switch (ch)
+	{
+		case '\b':
+			screen_buffer->cursor_x = get_bounded_cursor_x( screen_buffer );
+			if (screen_buffer->cursor_x) screen_buffer->cursor_x--;
+			break;
+		case '\t':
+			j = min( screen_buffer->width - screen_buffer->cursor_x, 8 - (screen_buffer->cursor_x % 8) );
+			if (!j) j = 8;
+			while (j--) write_char( screen_buffer, ' ', update_rect, NULL );
+			break;
+		case '\n':
+			if(!(screen_buffer->mode & DISABLE_NEWLINE_AUTO_RETURN))
+				screen_buffer->cursor_x = 0;
+			if (++screen_buffer->cursor_y == screen_buffer->height)
+				new_line( screen_buffer, update_rect );
+			else if (screen_buffer->mode & ENABLE_WRAP_AT_EOL_OUTPUT)
+			{
+				update_output( screen_buffer, update_rect );
+				set_tty_cursor( screen_buffer->console, screen_buffer->cursor_x, screen_buffer->cursor_y );
+			}
+			break;
+		case '\a':
+			do_beep(screen_buffer->console);
+			break;
+		case '\r':
+			screen_buffer->cursor_x = 0;
+			break;
+	}
 }

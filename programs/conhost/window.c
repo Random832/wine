@@ -452,13 +452,29 @@ static inline int attr_match(struct ext_attr a, struct ext_attr b) {
 	return a.fg == b.fg && a.bg == b.bg && a.flags == b.flags;
 }
 
+static inline unsigned int get_effective_bg(struct ext_attr ext_attr, unsigned int color_map[restrict 16]) {
+	if(ext_attr.flags & VT_REVERSE)
+		return color_to_bgr(ext_attr.fg, color_map, 0xcccccc);
+	else
+		return color_to_bgr(ext_attr.bg, color_map, 0x000000);
+}
+
+static inline unsigned int get_effective_fg(struct ext_attr ext_attr, unsigned int color_map[restrict 16]) {
+	if(ext_attr.flags & VT_REVERSE)
+		return color_to_bgr(ext_attr.bg, color_map, 0x000000);
+	else
+		return color_to_bgr(ext_attr.fg, color_map, 0xcccccc);
+}
+
 /* fill memory DC with current cells values */
 static void fill_mem_dc( struct console *console, const RECT *update )
 {
     unsigned int i, j, k;
     struct cell *cell;
     HFONT old_font;
+	HFONT cur_font[4] = {console->window->font}; /* regular, bold, italic, bold+italic */
     HBRUSH brush;
+	HPEN pen;
     WCHAR *line;
     INT *dx;
     RECT r;
@@ -469,21 +485,29 @@ static void fill_mem_dc( struct console *console, const RECT *update )
     if (!(line = malloc( (update->right - update->left + 1) * sizeof(WCHAR))) ) return;
     dx = malloc( (update->right - update->left + 1) * sizeof(*dx) );
 
-    old_font = SelectObject( console->window->mem_dc, console->window->font );
+    old_font = SelectObject( console->window->mem_dc, cur_font[0]);
     for (j = update->top; j <= update->bottom; j++)
     {
         cell = &console->active->data[j * console->active->width];
         for (i = update->left; i <= update->right; i++)
         {
-			unsigned int fg = color_to_rgb(cell[i].ext_attr.fg, console->active->color_map, 0xcccccc);
-			unsigned int bg = color_to_rgb(cell[i].ext_attr.bg, console->active->color_map, 0xcccccc); 
-			if(cell[i].ext_attr.flags & VT_REVERSE) {
-				unsigned int tmp = fg;
-				fg = bg;
-				bg = tmp;
+			unsigned int attr = cell[i].ext_attr.flags;
+			unsigned int fg = get_effective_fg(cell[i].ext_attr, console->active->color_map);
+			unsigned int bg = get_effective_bg(cell[i].ext_attr, console->active->color_map);
+			{
+				int index = (attr & VT_BOLD ? 1 : 0) | (attr & VT_ITALIC ? 2 : 0);
+				if(!cur_font[index]) {
+					/* TODO allocate these permanently? */
+					LOGFONTW lf;
+					GetObjectW(cur_font[0], sizeof lf, &lf);
+					if(attr & VT_BOLD)
+						lf.lfWeight = FW_BOLD;
+					if(attr & VT_ITALIC)
+						lf.lfItalic = TRUE;
+					cur_font[index] = CreateFontIndirectW(&lf);
+				}
+				SelectObject( console->window->mem_dc, cur_font[index]);
 			}
-			fg = flip_bgr(fg);
-			bg = flip_bgr(bg);
             SetBkColor( console->window->mem_dc, bg );
             SetTextColor( console->window->mem_dc, fg );
             for (k = i; k <= update->right && attr_match(cell[k].ext_attr, cell[i].ext_attr); k++)
@@ -493,8 +517,8 @@ static void fill_mem_dc( struct console *console, const RECT *update )
             }
             ExtTextOutW( console->window->mem_dc, i * console->active->font.width,
                          j * console->active->font.height, 0, NULL, line, k - i, dx );
-            if (console->window->ext_leading &&
-                (brush = CreateSolidBrush( console->active->color_map[bg] )))
+			/* XXX How are we drawing the background without leading? I don't see ETO_OPAQUE */
+            if (console->window->ext_leading && (brush = CreateSolidBrush( bg )))
             {
                 r.left   = i * console->active->font.width;
                 r.top    = (j + 1) * console->active->font.height - console->window->ext_leading;
@@ -503,10 +527,27 @@ static void fill_mem_dc( struct console *console, const RECT *update )
                 FillRect( console->window->mem_dc, &r, brush );
                 DeleteObject( brush );
             }
+			if((attr & VT_UNDERLINE) && (pen = CreatePen(PS_SOLID, 1, fg ))) {
+                int y = (j + 1) * console->active->font.height - 2;
+                int left = i * console->active->font.width;
+                int right = k * console->active->font.width;
+				POINT old_point;
+				HPEN old_pen;
+				old_pen = SelectObject( console->window->mem_dc, pen );
+				MoveToEx( console->window->mem_dc, left, y, &old_point);
+				LineTo( console->window->mem_dc, right, y);
+				SelectObject( console->window->mem_dc, old_pen );
+                DeleteObject( pen );
+			}
             i = k - 1;
         }
     }
     SelectObject( console->window->mem_dc, old_font );
+	for(int i=1; i<3; i++) {
+		if(cur_font[i]) {
+			DeleteObject(cur_font[i]);
+		}
+	}
     free( dx );
     free( line );
 }
